@@ -78,6 +78,8 @@ import com.maxrave.domain.repository.SongRepository
 import com.maxrave.domain.repository.StreamRepository
 import com.maxrave.domain.utils.FilterState
 import com.maxrave.domain.utils.MusicVideoType
+import com.maxrave.domain.utils.NetworkFailure
+import com.maxrave.domain.utils.NetworkFailureClassifier
 import com.maxrave.domain.utils.REPLAY_MIX_PLAYLIST_ID
 import com.maxrave.domain.utils.Resource
 import com.maxrave.domain.utils.connectArtists
@@ -3087,9 +3089,39 @@ internal class MediaServiceHandlerImpl(
     }
 
     private fun reportPlayerError(error: PlayerError) {
+        // MusiMax: say WHY it failed for VPN/proxy users — Google refusing the exit IP (403/429)
+        // reads the same as a dead connection in the generic message below.
+        val failure =
+            when {
+                NetworkFailureClassifier.fromHttpStatus(error.httpCode) == NetworkFailure.BLOCKED -> NetworkFailure.BLOCKED
+                error.errorCode == PlayerConstants.ERROR_CODE_TIMEOUT -> NetworkFailure.UNREACHABLE
+                NetworkFailureClassifier.fromMessage(error.message) == NetworkFailure.UNREACHABLE -> NetworkFailure.UNREACHABLE
+                else -> NetworkFailure.NONE
+            }
+        Logger.e("Player Error", "onPlayerError (${error.errorCode}, http ${error.httpCode}): ${error.message}")
+        when (failure) {
+            NetworkFailure.BLOCKED -> {
+                if (isAppInForeground()) {
+                    showToast(ToastType.PlayerErrorBlocked(error.errorCodeName))
+                } else {
+                    Logger.w("Player Error", "App is not in foreground, skipping toast")
+                }
+                player.pause()
+                return
+            }
+            NetworkFailure.UNREACHABLE -> {
+                if (isAppInForeground()) {
+                    showToast(ToastType.PlayerErrorUnreachable(error.errorCodeName))
+                } else {
+                    Logger.w("Player Error", "App is not in foreground, skipping toast")
+                }
+                player.pause()
+                return
+            }
+            NetworkFailure.NONE -> Unit
+        }
         when (error.errorCode) {
             PlayerConstants.ERROR_CODE_TIMEOUT -> {
-                Logger.e("Player Error", "onPlayerError (${error.errorCode}): ${error.message}")
                 if (isAppInForeground()) {
                     showToast(ToastType.PlayerError(error.errorCodeName))
                 } else {
@@ -3099,7 +3131,6 @@ internal class MediaServiceHandlerImpl(
             }
 
             else -> {
-                Logger.e("Player Error", "onPlayerError (${error.errorCode}): ${error.message}")
                 // The tier that gave this track its stream, as the info sheet shows it.
                 val videoId = player.currentMediaItem?.mediaId?.removePrefix(MERGING_DATA_TYPE.VIDEO)
                 pushPlayerError(error.copy(source = videoId?.let { streamRepository.getExtractSource(it) }))

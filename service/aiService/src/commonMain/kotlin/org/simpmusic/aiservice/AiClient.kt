@@ -122,6 +122,24 @@ class AiClient {
         }
     }
 
+    /** MusiMax: search queries for a free-text music request, for the AI mix. */
+    suspend fun mixQueries(prompt: String): Result<List<String>> {
+        if (apiKey.isNullOrEmpty() || host == AIHost.KILO) return Result.failure(TasteException(TasteException.Kind.NOT_CONFIGURED))
+        val service = aiService ?: return Result.failure(TasteException(TasteException.Kind.NOT_CONFIGURED))
+        return try {
+            Result.success(service.mixQueries(prompt))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: TasteException) {
+            Result.failure(e)
+        } catch (e: OpenAIAPIException) {
+            val kind = if (e.statusCode in REJECTED_STATUS) TasteException.Kind.REJECTED else TasteException.Kind.TEMPORARY
+            Result.failure(TasteException(kind, e.statusCode, e.error.detail?.message ?: e.message, e))
+        } catch (e: Exception) {
+            Result.failure(TasteException(TasteException.Kind.TEMPORARY, message = e.message, cause = e))
+        }
+    }
+
     private companion object {
         /** Bad request, bad key, no access, unknown model: retrying cannot help, Settings can. */
         val REJECTED_STATUS = setOf(400, 401, 403, 404)

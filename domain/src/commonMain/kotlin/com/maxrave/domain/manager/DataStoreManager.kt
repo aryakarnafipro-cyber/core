@@ -473,6 +473,11 @@ interface DataStoreManager {
 
     suspend fun setProxyPassword(proxyPassword: String)
 
+    /** MusiMax: URL that serves a proxy list (one proxy per line) to pick from in Settings. */
+    val proxySourceUrl: Flow<String>
+
+    suspend fun setProxySourceUrl(url: String)
+
     fun getJVMProxy(): ProxyConfiguration?
 
     val endlessQueue: Flow<String>

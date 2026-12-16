@@ -428,6 +428,16 @@ sealed class ToastType(
         val error: String,
     ) : ToastType(error)
 
+    /** MusiMax: Google answered 403/429 — this exit IP is blocked; switch VPN server or proxy. */
+    data class PlayerErrorBlocked(
+        val error: String,
+    ) : ToastType(error)
+
+    /** MusiMax: YouTube could not be reached at all — VPN/proxy off or the connection is down. */
+    data class PlayerErrorUnreachable(
+        val error: String,
+    ) : ToastType(error)
+
     data class SponsorBlockSkip(
         val category: String,
     ) : ToastType(category)

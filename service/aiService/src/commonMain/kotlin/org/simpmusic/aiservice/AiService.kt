@@ -174,6 +174,58 @@ class AiService(
             ?: throw TasteException(TasteException.Kind.TEMPORARY, message = "Unreadable response from AI")
     }
 
+    /**
+     * MusiMax: YouTube Music search queries for a free-text music request, for the AI mix.
+     * A plain chat completion like [describeTaste] (no `responseFormat`), and the parser reads the
+     * reply leniently.
+     */
+    suspend fun mixQueries(prompt: String): List<String> {
+        val request =
+            chatCompletionRequest {
+                this.model = this@AiService.model
+                messages {
+                    system {
+                        content =
+                            "You turn a music request into YouTube Music search queries.\n" +
+                                "- Reply with a JSON object: {\"queries\": [\"...\", ...]}\n" +
+                                "- Give 3 to 5 short search queries (each under 6 words) that find songs for the request on YouTube Music.\n" +
+                                "- Match the request's language: a Persian request gets Persian queries, an English one English.\n" +
+                                "- No explanation, only the JSON object."
+                    }
+                    user {
+                        content {
+                            text(prompt)
+                        }
+                    }
+                }
+            }
+        val raw =
+            openAI
+                .chatCompletion(request)
+                .choices
+                .firstOrNull()
+                ?.message
+                ?.content
+                ?: throw TasteException(TasteException.Kind.TEMPORARY, message = "Empty response from AI")
+        return parseMixQueries(raw)
+            ?: throw TasteException(TasteException.Kind.TEMPORARY, message = "Unreadable response from AI")
+    }
+
+    /** The "queries" of a mix reply: the strings of a JSON array, read leniently. */
+    private fun parseMixQueries(raw: String): List<String>? {
+        val element =
+            runCatching { json.parseToJsonElement(raw) }.getOrNull() ?: return null
+        val array =
+            when {
+                (element as? JsonObject)?.get("queries") is JsonArray -> element["queries"] as JsonArray
+                element is JsonArray -> element
+                else -> return null
+            }
+        return array
+            .mapNotNull { (it as? JsonPrimitive)?.content?.trim()?.takeIf { q -> q.isNotEmpty() } }
+            .takeIf { it.isNotEmpty() }
+    }
+
     suspend fun translateLyrics(
         inputLyrics: Lyrics,
         targetLanguage: String,

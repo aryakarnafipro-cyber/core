@@ -903,7 +903,9 @@ class Ytmusic {
         }
 
     suspend fun checkForGithubReleaseUpdate() =
-        httpClient.get("https://api.github.com/repos/maxrave-dev/SimpMusic/releases/latest") {
+        // MusiMax: updates come from the MusiMax fork's releases, not upstream SimpMusic
+        // (an upstream APK would not install over this app's signature).
+        httpClient.get("https://api.github.com/repos/aryakarnafipro-cyber/SimpMusic/releases/latest") {
             contentType(ContentType.Application.Json)
         }
 

@@ -92,7 +92,9 @@ internal class DataStoreManagerImpl(
 
     override val location: Flow<String> =
         settingsDataStore.data.map { preferences ->
-            preferences[LOCATION] ?: "VN"
+            // MusiMax: default to US (largest catalog) instead of VN for locales that never
+            // wrote a location during first-run migration (e.g. fa-IR is not in SUPPORTED_LANGUAGE).
+            preferences[LOCATION] ?: "US"
         }
 
     override suspend fun setLocation(location: String) {
@@ -1304,6 +1306,20 @@ internal class DataStoreManagerImpl(
         }
     }
 
+    // MusiMax: proxy source URL — a text list of proxies (one per line) to load and pick from.
+    override val proxySourceUrl =
+        settingsDataStore.data.map { preferences ->
+            preferences[PROXY_SOURCE_URL] ?: ""
+        }
+
+    override suspend fun setProxySourceUrl(url: String) {
+        withContext(Dispatchers.IO) {
+            settingsDataStore.edit { settings ->
+                settings[PROXY_SOURCE_URL] = url
+            }
+        }
+    }
+
     override fun getJVMProxy(): ProxyConfiguration? =
         runBlocking {
             try {
@@ -2185,6 +2201,7 @@ internal class DataStoreManagerImpl(
         val PROXY_PORT = intPreferencesKey("proxy_port")
         val PROXY_USERNAME = stringPreferencesKey("proxy_username")
         val PROXY_PASSWORD = stringPreferencesKey("proxy_password")
+        val PROXY_SOURCE_URL = stringPreferencesKey("proxy_source_url")
         val ENDLESS_QUEUE = stringPreferencesKey("endless_queue")
         val KEEP_YOUTUBE_PLAYLIST_OFFLINE = stringPreferencesKey("keep_youtube_playlist_offline")
         val COMBINE_LOCAL_AND_YOUTUBE_LIKED = stringPreferencesKey("combine_local_and_youtube_liked")
