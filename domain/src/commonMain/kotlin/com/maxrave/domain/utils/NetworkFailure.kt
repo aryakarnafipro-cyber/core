@@ -19,6 +19,8 @@ object NetworkFailureClassifier {
             else -> NetworkFailure.NONE
         }
 
+    private val BLOCKED_STATUS_REGEX = Regex("\\b(403|429)\\b")
+
     /**
      * From a flattened error message (repositories reduce Ktor exceptions to their message text).
      * Ktor texts look like "Client request ... invalid: 429 Too Many Requests", "Connect timeout",
@@ -27,7 +29,7 @@ object NetworkFailureClassifier {
     fun fromMessage(message: String?): NetworkFailure {
         val m = message?.lowercase() ?: return NetworkFailure.NONE
         return when {
-            "429" in m || " 403" in m || "too many requests" in m || "unusual traffic" in m -> NetworkFailure.BLOCKED
+            BLOCKED_STATUS_REGEX.containsMatchIn(m) || "too many requests" in m || "unusual traffic" in m -> NetworkFailure.BLOCKED
             "timeout" in m || "timed out" in m ||
                 "unable to resolve" in m ||
                 "connect" in m ||

@@ -211,10 +211,28 @@ class AiService(
             ?: throw TasteException(TasteException.Kind.TEMPORARY, message = "Unreadable response from AI")
     }
 
-    /** The "queries" of a mix reply: the strings of a JSON array, read leniently. */
+    /** The "queries" of a mix reply: the strings of a JSON array, read leniently (tolerates markdown fences and prose). */
     private fun parseMixQueries(raw: String): List<String>? {
+        val lenient = Json { isLenient = true }
+        val candidates =
+            buildList {
+                add(raw.trim())
+                val objStart = raw.indexOf('{')
+                val objEnd = raw.lastIndexOf('}')
+                if (objStart >= 0 && objEnd > objStart) {
+                    add(raw.substring(objStart, objEnd + 1))
+                }
+                val arrStart = raw.indexOf('[')
+                val arrEnd = raw.lastIndexOf(']')
+                if (arrStart >= 0 && arrEnd > arrStart) {
+                    add(raw.substring(arrStart, arrEnd + 1))
+                }
+            }
         val element =
-            runCatching { json.parseToJsonElement(raw) }.getOrNull() ?: return null
+            candidates
+                .firstNotNullOfOrNull { candidate ->
+                    runCatching { lenient.parseToJsonElement(candidate) }.getOrNull()
+                } ?: return null
         val array =
             when {
                 (element as? JsonObject)?.get("queries") is JsonArray -> element["queries"] as JsonArray
