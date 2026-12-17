@@ -258,11 +258,11 @@ internal class StreamRepositoryImpl(
                         formatList.filter { it.isAudio && it.mimeType?.startsWith(audioMimeType) == true }
                     val audioFormat =
                         if (audioMimeType == null) {
-                            formatList.find { it.itag == itag } ?: if (audioTwinItag != null) {
-                                formatList.find { it.itag == audioTwinItag }
-                            } else {
-                                formatList.find { it.isAudio && it.url.isNullOrEmpty().not() }
-                            }
+                            formatList.find { it.itag == itag }
+                                ?: audioTwinItag?.let { twin -> formatList.find { it.itag == twin } }
+                                ?: formatList
+                                    .filter { it.isAudio && it.url.isNullOrEmpty().not() }
+                                    .maxByOrNull { it.bitrate ?: 0 }
                         } else {
                             // The Opus itags the settings name are not AAC, so each step maps to its AAC
                             // rendition: Low 139 (~48 kbps), Medium 140 (~128 kbps), High 141 (256 kbps).

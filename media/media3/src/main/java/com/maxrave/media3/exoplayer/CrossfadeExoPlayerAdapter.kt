@@ -827,6 +827,26 @@ internal class CrossfadeExoPlayerAdapter(
                     cachedIsLoading = false
                 }
 
+                InternalState.ERROR -> {
+                    val index = localCurrentMediaItemIndex
+                    val videoId = playlist.getOrNull(index)?.mediaId
+                    if (videoId != null) {
+                        if (!requestAudioFocusInternal() && isInCall()) {
+                            Logger.w(TAG, "Play: refused audio focus during a call, staying in ERROR")
+                            return@launch
+                        }
+                        Logger.d(TAG, "Play: recovering from ERROR for $videoId at index $index")
+                        retryCount = 0
+                        internalPlayWhenReady = true
+                        streamRepository.invalidateFormat(videoId)
+                        streamRepository.invalidateFormat("${com.maxrave.common.MERGING_DATA_TYPE.VIDEO}$videoId")
+                        precachedPlayers.remove(videoId)?.player?.release()
+                        loadAndPlayTrackInternal(index, cachedPosition.coerceAtLeast(0L), shouldPlay = true)
+                    } else {
+                        Logger.w(TAG, "Play: ERROR state but no track at index $index")
+                    }
+                }
+
                 else -> {
                     Logger.w(TAG, "Play: Called in invalid state: $internalState")
                 }
@@ -3494,10 +3514,16 @@ internal class CrossfadeExoPlayerAdapter(
         }
 
     /** Source errors a fresh stream URL can fix; the codes are explained in [setupPlayerListenerInternal]. */
-    private fun PlaybackException.isRetryableSourceError(): Boolean =
-        errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
+    private fun PlaybackException.isRetryableSourceError(): Boolean {
+        val isOfflineOnly =
+            generateSequence(cause) { it.cause }.any { it::class.simpleName == "OfflineOnlyException" }
+        if (isOfflineOnly) return false
+        return errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
             errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
-            errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND
+            errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ||
+            errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+            errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+    }
 
     private fun clearPrecacheExceptCurrentInternal() {
         Logger.d(TAG, "Clearing precache")

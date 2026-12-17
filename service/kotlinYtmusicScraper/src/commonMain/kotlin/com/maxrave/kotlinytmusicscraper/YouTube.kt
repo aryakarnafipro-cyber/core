@@ -1567,9 +1567,16 @@ class YouTube {
         listUrlSig.forEach {
             Logger.d(TAG, "YouTube NewPipe URL $it")
         }
-        val randomUrl = listUrlSig.randomOrNull() ?: return null
-        if (listUrlSig.isNotEmpty() && !is403Url(randomUrl)) {
-            Logger.d(TAG, "YouTube NewPipe Found URL $randomUrl")
+        val checkUrl =
+            decodedSigResponse
+                .streamingData
+                ?.adaptiveFormats
+                ?.firstOrNull { it.isAudio && !it.url.isNullOrEmpty() }
+                ?.url
+                ?: listUrlSig.randomOrNull()
+                ?: return null
+        if (listUrlSig.isNotEmpty() && !is403Url(checkUrl)) {
+            Logger.d(TAG, "YouTube NewPipe Found URL $checkUrl")
             return decodedSigResponse
         } else {
             Logger.d(TAG, "YouTube NewPipe No URL Found")
@@ -1778,6 +1785,79 @@ class YouTube {
         )
     }
 
+    /**
+     * Direct VISIONOS fallback for Android/Desktop when WEB_REMIX refuses the IP (e.g. LOGIN_REQUIRED /
+     * bot-check on VPN exit nodes) or when [newPipePlayer] yields no usable streams. Tries BravePipe's
+     * VISIONOS shape first, then PipePipe's VISIONOS shape; neither depends on WEB_REMIX.
+     */
+    private suspend fun visionOsFallback(
+        videoId: String,
+        cpn: String,
+        preferredAudioLanguage: String?,
+    ): PlayerResponse? {
+        val candidates =
+            listOf<suspend () -> PlayerResponse?>(
+                { braveTier(videoId, cpn) },
+                {
+                    try {
+                        visionOsResponse(VisionOsShape.PIPEPIPE, videoId, cpn).also { response ->
+                            val live = response.videoDetails?.isLive == true
+                            ExtractSource.record(videoId, if (live) "VisionOS · PipePipe · live" else "VisionOS · PipePipe")
+                            Logger.d(
+                                EXTRACTOR_TAG,
+                                "extract source=VisionOS[PipePipe] itags=${response.streamingData?.adaptiveFormats.orEmpty().map { it.itag }} for $videoId",
+                            )
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (e: Exception) {
+                        Logger.w(EXTRACTOR_TAG, "VisionOS[PipePipe] fallback failed for $videoId: ${e.message}")
+                        null
+                    }
+                },
+            )
+
+        for (attempt in candidates) {
+            val response = attempt() ?: continue
+            if (response.videoDetails?.isLive == true) {
+                val liveHlsUrl =
+                    response.streamingData?.hlsManifestUrl?.takeIf { it.isNotEmpty() }
+                        ?: liveStreamHlsUrl(videoId)
+                        ?: ytMusic.getLiveHlsUrl(videoId)
+                if (liveHlsUrl != null) {
+                    return response.asLiveStream(liveHlsUrl)
+                }
+                continue
+            }
+            val data = response.streamingData ?: continue
+            val ordered =
+                response.copy(
+                    streamingData =
+                        data.copy(
+                            adaptiveFormats =
+                                data.adaptiveFormats.sortedBy { format ->
+                                    format.url?.let { audioTrackRank(it, preferredAudioLanguage) } ?: Int.MAX_VALUE
+                                },
+                        ),
+                )
+            val orderedData = ordered.streamingData ?: continue
+            val checkUrl =
+                orderedData.adaptiveFormats
+                    .firstOrNull { it.isAudio && !it.url.isNullOrEmpty() }
+                    ?.url
+                    ?: (orderedData.adaptiveFormats + orderedData.formats.orEmpty())
+                        .firstOrNull { !it.url.isNullOrEmpty() }
+                        ?.url
+                    ?: continue
+            if (!is403Url(checkUrl)) {
+                Logger.d(TAG, "YouTube Player found URL via VISIONOS fallback")
+                return ordered
+            }
+            Logger.w(TAG, "VISIONOS fallback URL returned 403/4xx for $videoId")
+        }
+        return null
+    }
+
     @OptIn(ExperimentalTime::class)
     suspend fun player(
         videoId: String,
@@ -1801,80 +1881,87 @@ class YouTube {
 
             var decodedSigResponse: PlayerResponse? = null
             val tempRes =
-                ytMusic
-                    .player(
-                        WEB_REMIX,
-                        videoId,
-                        playlistId,
-                        cpn,
-                        signatureTimestamp =
-                            run {
-                                val today = Clock.System.todayIn(TimeZone.UTC)
-                                val epoch =
-                                    Instant
-                                        .fromEpochSeconds(0)
-                                        .toLocalDateTime(TimeZone.UTC)
-                                        .date
-                                epoch.daysUntil(today)
-                            },
-                    ).body<PlayerResponse>()
-                    .let {
-                        val fexp =
-                            it.streamingData
-                                ?.serverAbrStreamingUrl
-                                ?.toKmpUri()
-                                ?.getQueryParameter("fexp")
-                        val playbackTracking = it.playbackTracking
-                        it.copy(
-                            playbackTracking =
-                                playbackTracking?.copy(
-                                    atrUrl =
-                                        playbackTracking.atrUrl?.copy(
-                                            baseUrl =
-                                                playbackTracking.atrUrl.baseUrl
-                                                    ?.toKmpUri()
-                                                    ?.buildUpon()
-                                                    ?.apply {
-                                                        if (fexp != null) {
-                                                            appendQueryParameter("fexp", fexp)
-                                                        }
-                                                    }?.build()
-                                                    ?.toString(),
-                                        ),
-                                    videostatsPlaybackUrl =
-                                        playbackTracking.videostatsPlaybackUrl?.copy(
-                                            baseUrl =
-                                                playbackTracking.videostatsPlaybackUrl.baseUrl
-                                                    ?.toKmpUri()
-                                                    ?.buildUpon()
-                                                    ?.apply {
-                                                        if (fexp != null) {
-                                                            appendQueryParameter("fexp", fexp)
-                                                        }
-                                                    }?.build()
-                                                    ?.toString(),
-                                        ),
-                                    videostatsWatchtimeUrl =
-                                        playbackTracking.videostatsWatchtimeUrl?.copy(
-                                            baseUrl =
-                                                playbackTracking.videostatsWatchtimeUrl.baseUrl
-                                                    ?.toKmpUri()
-                                                    ?.buildUpon()
-                                                    ?.apply {
-                                                        if (fexp != null) {
-                                                            appendQueryParameter("fexp", fexp)
-                                                        }
-                                                    }?.build()
-                                                    ?.toString(),
-                                        ),
-                                ),
-                        )
-                    }
+                try {
+                    ytMusic
+                        .player(
+                            WEB_REMIX,
+                            videoId,
+                            playlistId,
+                            cpn,
+                            signatureTimestamp =
+                                run {
+                                    val today = Clock.System.todayIn(TimeZone.UTC)
+                                    val epoch =
+                                        Instant
+                                            .fromEpochSeconds(0)
+                                            .toLocalDateTime(TimeZone.UTC)
+                                            .date
+                                    epoch.daysUntil(today)
+                                },
+                        ).body<PlayerResponse>()
+                        .let {
+                            val fexp =
+                                it.streamingData
+                                    ?.serverAbrStreamingUrl
+                                    ?.toKmpUri()
+                                    ?.getQueryParameter("fexp")
+                            val playbackTracking = it.playbackTracking
+                            it.copy(
+                                playbackTracking =
+                                    playbackTracking?.copy(
+                                        atrUrl =
+                                            playbackTracking.atrUrl?.copy(
+                                                baseUrl =
+                                                    playbackTracking.atrUrl.baseUrl
+                                                        ?.toKmpUri()
+                                                        ?.buildUpon()
+                                                        ?.apply {
+                                                            if (fexp != null) {
+                                                                appendQueryParameter("fexp", fexp)
+                                                            }
+                                                        }?.build()
+                                                        ?.toString(),
+                                            ),
+                                        videostatsPlaybackUrl =
+                                            playbackTracking.videostatsPlaybackUrl?.copy(
+                                                baseUrl =
+                                                    playbackTracking.videostatsPlaybackUrl.baseUrl
+                                                        ?.toKmpUri()
+                                                        ?.buildUpon()
+                                                        ?.apply {
+                                                            if (fexp != null) {
+                                                                appendQueryParameter("fexp", fexp)
+                                                            }
+                                                        }?.build()
+                                                        ?.toString(),
+                                            ),
+                                        videostatsWatchtimeUrl =
+                                            playbackTracking.videostatsWatchtimeUrl?.copy(
+                                                baseUrl =
+                                                    playbackTracking.videostatsWatchtimeUrl.baseUrl
+                                                        ?.toKmpUri()
+                                                        ?.buildUpon()
+                                                        ?.apply {
+                                                            if (fexp != null) {
+                                                                appendQueryParameter("fexp", fexp)
+                                                            }
+                                                        }?.build()
+                                                        ?.toString(),
+                                            ),
+                                    ),
+                            )
+                        }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    Logger.w(TAG, "WEB_REMIX player request failed for $videoId: ${e.message}")
+                    null
+                }
 
             // A live broadcast has no fixed-length formats to decode: it plays from one HLS
             // playlist. videoDetails is present even on a response this client was refused, so the
             // check comes before anything that requires an OK status.
-            if (tempRes.videoDetails?.isLive == true) {
+            if (tempRes?.videoDetails?.isLive == true) {
                 // tempRes carries an hlsManifestUrl of its own, and it is deliberately not used: the
                 // web clients' live playlists load, but every segment is refused with 403.
                 val liveHlsUrl =
@@ -1884,14 +1971,22 @@ class YouTube {
                 return@runCatching Triple(cpn, tempRes.asLiveStream(liveHlsUrl), MediaType.Video)
             }
 
-            val response = newPipePlayer(videoId, tempRes, preferredAudioLanguage)
-            if (response != null) {
-                decodedSigResponse = response
-                Logger.d(TAG, "YouTube Player found URL")
-            } else {
-                Logger.d(TAG, "YouTube Player no URL found")
+            if (tempRes != null) {
+                val response = newPipePlayer(videoId, tempRes, preferredAudioLanguage)
+                if (response != null) {
+                    decodedSigResponse = response
+                    Logger.d(TAG, "YouTube Player found URL")
+                } else {
+                    Logger.d(TAG, "YouTube Player no URL found via NewPipe, trying VISIONOS fallback")
+                }
+            }
+            if (decodedSigResponse == null) {
+                decodedSigResponse = visionOsFallback(videoId, cpn, preferredAudioLanguage)
             }
             if (decodedSigResponse == null) throw RuntimeException("No URL found")
+            if (decodedSigResponse.videoDetails?.isLive == true) {
+                return@runCatching Triple(cpn, decodedSigResponse, MediaType.Video)
+            }
             val firstThumb =
                 decodedSigResponse.videoDetails
                     ?.thumbnail
